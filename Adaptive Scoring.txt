@@ -1,0 +1,23 @@
+function summarize(items) {
+  const scored = items.filter(item => item.status === 'scored');
+  const total = items.length && scored.length === items.length ? Number((scored.reduce((sum,item)=>sum+item.weight*item.score,0)/3).toFixed(1)) : null;
+  const coveredWeight = scored.reduce((sum,item)=>sum+item.weight,0);
+  const partialPoints = coveredWeight ? Number((scored.reduce((sum,item)=>sum+item.weight*item.score,0)/3).toFixed(1)) : null;
+  return { status:total === null ? 'pending_evidence' : 'scored', coverage:coveredWeight/100, total, partialPoints, coveredWeight,
+    state:total === null ? null : total >= 85 ? 'S3' : total >= 65 ? 'S2' : 'S1' };
+}
+
+
+
+
+
+
+
+| Stage | Rubric weights |
+|---|---|
+| **ZHA** | Overall structure 40% · Bamboo joints 35% · Frame form and completeness 25% |
+| **HU** | Paper coverage 45% · Surface flatness 32% · Edge adhesion 23% |
+| **HUI** | Traditional motifs 38% · Painting completion 36% · Colour composition 26% |
+
+
+Each criterion is scored from 0 to 3 and weighted according to its craft stage. Partial scores remain visible. A complete assessment assigns S1 below 65, S2 from 65 to below 85, or S3 from 85 upwards.
