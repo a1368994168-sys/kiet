@@ -1,0 +1,31 @@
+const model = 'qwen3-vl:2b-instruct';
+
+// Inside evaluateLocal()
+const content = request.input[0].content;
+const imageIds = content.filter(part=>part.type==='input_text' && part.text.startsWith('图像 ID：')).map(part=>part.text.slice("图像 ID：".length));
+const images = content.filter(part=>part.type==='input_image').map(part=>part.image_url.split(',')[1]);
+
+// Format schema, stage-specific criteria and system prompt omitted.
+
+const response = await fetch(endpoint+'/api/chat',{
+  method:'POST',headers:{'Content-Type':'application/json'},
+  signal:AbortSignal.any([AbortSignal.timeout(150000),...(cancellation?[cancellation]:[])]),
+  body:JSON.stringify({model,stream:false,think:false,format,keep_alive:0,
+    options:{temperature:0,num_ctx:6144,num_predict:1450},
+    messages:[{role:'system',content:instructions},{role:'user',
+      content:'各图片依序为 '+imageIds.join(', ')+'。评价维度和检索候选：'+JSON.stringify(criteria),images}]}),
+});
+
+// HTTP error checks omitted.
+const body = await response.json();
+let data;
+try { data = JSON.parse(body.message?.content); }
+catch { throw new Error('本地模型返回的评价不完整。'); }
+
+
+
+
+
+
+
+The web application submits photographs of the kite to a local Qwen3-VL 2B model through Ollama. A stage-specific prompt and retrieved craft references guide the model’s structured assessment of visible evidence.

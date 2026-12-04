@@ -1,0 +1,22 @@
+// learning-panel.mjs — resolve the incoming state for each stage
+export function lessonStateFor(stage) {
+  const index = stages.findIndex(entry => entry.id === stage);
+  const previous = stages[index - 1];
+  return previous ? online.get(previous.id)?.state ?? 'S1' : 'S1';
+}
+
+// app.mjs — publish the resolved states to Node.js
+const learning=Object.fromEntries(['zha','hu','hui'].map(mode=>['X-Kite-'+mode,lessonStateFor(mode)]));
+const signature=JSON.stringify(learning);
+if (signature!==publishedLearning) {
+  const response=await fetch('/api/arduino/learning',{method:'POST',headers:learning});
+  if (response.ok) publishedLearning=signature;
+}
+
+// hui-td.cjs — state supplied to the TD launch as mode:state:token
+const started = await runDesktop('powershell.exe', ['-NoProfile','-STA','-Command',desktopCommand],
+  desktopOptions(cube, mode+':'+state+':'+token));
+
+
+
+A completed ZHA assessment informs HU, and a completed HU assessment informs HUI. The web interface looks up the corresponding teaching cue, while the backend uses S1 as the launch default when no complete score exists. At launch, TouchDesigner reads KITE_CUBE_LESSON and applies the incoming value to Learningstate.

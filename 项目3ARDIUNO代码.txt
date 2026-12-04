@@ -1,0 +1,371 @@
+
+/*
+  KITE YOURSELF
+  Arduino Nano + 4 IR Sensors
+  V4 - Stable Trigger Logic
+
+  D2 = MASTER
+  D3 = ZHA
+  D4 = HU
+  D5 = HUI
+
+  Serial Baud: 115200
+*/
+
+const byte MASTER_PIN = 2;
+const byte ZHA_PIN    = 3;
+const byte HU_PIN     = 4;
+const byte HUI_PIN    = 5;
+
+const byte pins[4] = {
+  MASTER_PIN, ZHA_PIN, HU_PIN, HUI_PIN
+};
+
+// 常见低电平触发红外模块
+const byte ACTIVE_LEVEL = LOW;
+
+// 防抖时间
+const unsigned long DEBOUNCE_MS = 150;
+
+// 阶段选择确认等待时间
+const unsigned long SELECTION_WAIT_MS = 300;
+
+// 传感器状态
+bool sensorState[4] = {false, false, false, false};
+bool rawState[4] = {false, false, false, false};
+
+unsigned long changeTime[4] = {0, 0, 0, 0};
+
+// 系统状态
+bool sessionActive = false;
+bool masterPresent = false;
+
+// 阶段互斥锁
+bool stageLocked = false;
+
+// 阶段选择等待
+bool selectionPending = false;
+unsigned long selectionStartTime = 0;
+
+// 当前真正启动的阶段
+// 0 = 无
+// 1 = ZHA
+// 2 = HU
+// 3 = HUI
+int selectedStage = 0;
+
+// 冲突锁定
+bool conflictActive = false;
+
+
+// 串口发送
+void sendMessage(const char* msg) {
+  Serial.println(msg);
+}
+
+
+// 读取传感器
+bool readSensor(byte index) {
+  return digitalRead(pins[index]) == ACTIVE_LEVEL;
+}
+
+
+// 阶段传感器数量
+byte countStages() {
+  byte count = 0;
+
+  for (byte i = 1; i <= 3; i++) {
+    if (sensorState[i]) {
+      count++;
+    }
+  }
+
+  return count;
+}
+
+
+// 三个阶段是否全部空置
+bool allStagesEmpty() {
+  return !sensorState[1] &&
+         !sensorState[2] &&
+         !sensorState[3];
+}
+
+
+// 四个传感器是否全部空置
+bool allSensorsEmpty() {
+  return !sensorState[0] &&
+         allStagesEmpty();
+}
+
+
+// 发送阶段触发
+void sendStageTrigger(byte index) {
+
+  if (index == 1) {
+    sendMessage("ZHA_TRIGGER");
+  }
+  else if (index == 2) {
+    sendMessage("HU_TRIGGER");
+  }
+  else if (index == 3) {
+    sendMessage("HUI_TRIGGER");
+  }
+}
+
+
+// 发送阶段移除
+void sendStageRemove(byte index) {
+
+  if (index == 1) {
+    sendMessage("ZHA_REMOVE");
+  }
+  else if (index == 2) {
+    sendMessage("HU_REMOVE");
+  }
+  else if (index == 3) {
+    sendMessage("HUI_REMOVE");
+  }
+}
+
+
+// MASTER 状态变化
+void handleMaster(bool detected) {
+
+  masterPresent = detected;
+
+  if (detected) {
+
+    if (!sessionActive) {
+      sessionActive = true;
+      sendMessage("MASTER_ON");
+    }
+
+  } else {
+
+    if (sessionActive) {
+      sendMessage("MASTER_OFF");
+    }
+
+    // MASTER 移除后取消尚未确认的阶段
+    selectionPending = false;
+  }
+}
+
+
+// 开始阶段选择等待
+void startSelection() {
+
+  if (!sessionActive || !masterPresent) {
+    return;
+  }
+
+  if (stageLocked) {
+    return;
+  }
+
+  stageLocked = true;
+  selectionPending = true;
+  selectionStartTime = millis();
+}
+
+
+// 确认阶段选择
+void confirmSelection() {
+
+  if (!selectionPending) {
+    return;
+  }
+
+  // MASTER 必须仍然存在
+  if (!masterPresent || !sessionActive) {
+    selectionPending = false;
+    return;
+  }
+
+  byte activeCount = countStages();
+
+  // 所有阶段都已经空置
+  if (activeCount == 0) {
+
+    selectionPending = false;
+    stageLocked = false;
+
+    return;
+  }
+
+  // 同时触发多个阶段
+  if (activeCount > 1) {
+
+    selectionPending = false;
+    conflictActive = true;
+
+    sendMessage("STAGE_CONFLICT");
+
+    return;
+  }
+
+  // 只有一个阶段触发
+  for (byte i = 1; i <= 3; i++) {
+
+    if (sensorState[i]) {
+
+      selectedStage = i;
+
+      selectionPending = false;
+      conflictActive = false;
+
+      sendStageTrigger(i);
+
+      return;
+    }
+  }
+}
+
+
+// 处理阶段解锁
+void updateStageLock() {
+
+  if (stageLocked && allStagesEmpty()) {
+
+    // 只有真正启动过的阶段才发送 REMOVE
+    if (selectedStage != 0) {
+      sendStageRemove(selectedStage);
+    }
+
+    selectedStage = 0;
+
+    stageLocked = false;
+    selectionPending = false;
+    conflictActive = false;
+
+    // MASTER 仍然存在才允许选择下一阶段
+    if (masterPresent && sessionActive) {
+      sendMessage("STAGE_READY");
+    }
+  }
+}
+
+
+// 检查整个体验是否结束
+void checkSessionEnd() {
+
+  if (sessionActive && allSensorsEmpty()) {
+
+    sendMessage("SESSION_END");
+
+    sessionActive = false;
+    masterPresent = false;
+
+    stageLocked = false;
+    selectionPending = false;
+    selectedStage = 0;
+    conflictActive = false;
+  }
+}
+
+
+// 初始化
+void setup() {
+
+  Serial.begin(115200);
+
+  for (byte i = 0; i < 4; i++) {
+
+    pinMode(pins[i], INPUT_PULLUP);
+
+    rawState[i] = readSensor(i);
+    sensorState[i] = rawState[i];
+
+    changeTime[i] = millis();
+  }
+
+  sendMessage("KITE_YOURSELF_READY");
+
+  // 启动时如果 MASTER 已经触发
+  if (sensorState[0]) {
+
+    masterPresent = true;
+    sessionActive = true;
+
+    sendMessage("MASTER_ON");
+  }
+
+  // 启动时如果阶段传感器已有物体
+  if (!allStagesEmpty()) {
+
+    stageLocked = true;
+    sendMessage("STAGE_WAIT_CLEAR");
+  }
+}
+
+
+// 主循环
+void loop() {
+
+  unsigned long now = millis();
+
+  bool changed[4] = {false, false, false, false};
+
+  // 1. 四路传感器统一读取和防抖
+  for (byte i = 0; i < 4; i++) {
+
+    bool reading = readSensor(i);
+
+    if (reading != rawState[i]) {
+
+      rawState[i] = reading;
+      changeTime[i] = now;
+    }
+
+    if (rawState[i] != sensorState[i] &&
+        now - changeTime[i] >= DEBOUNCE_MS) {
+
+      sensorState[i] = rawState[i];
+      changed[i] = true;
+    }
+  }
+
+
+  // 2. 先处理 MASTER
+  if (changed[0]) {
+    handleMaster(sensorState[0]);
+  }
+
+
+  // 3. 检查阶段传感器是否出现新的触发
+  bool stageRising = false;
+
+  for (byte i = 1; i <= 3; i++) {
+
+    if (changed[i] && sensorState[i]) {
+      stageRising = true;
+    }
+  }
+
+
+  // 4. 只有 MASTER 有效，且尚未锁定时才允许选择
+  if (stageRising &&
+      masterPresent &&
+      sessionActive &&
+      !stageLocked) {
+
+    startSelection();
+  }
+
+
+  // 5. 等待 300ms 后统一判断阶段
+  if (selectionPending &&
+      now - selectionStartTime >= SELECTION_WAIT_MS) {
+
+    confirmSelection();
+  }
+
+
+  // 6. 三个阶段全部空置才解锁
+  updateStageLock();
+
+
+  // 7. 四个传感器全部空置才结束
+  checkSessionEnd();
+}
